@@ -59,6 +59,7 @@ public class MainActivity extends Activity {
     private static final String SAVED_COOKIES = "site_cookies";
 
     private WebView webView;
+    private GkPlayBilling playBilling;
     private SwipeRefreshLayout swipeRefreshLayout;
     private ValueCallback<Uri[]> filePathCallback;
     private ProgressBar topProgressBar;
@@ -79,12 +80,13 @@ public class MainActivity extends Activity {
         configureSystemBars();
         restorePersistentSession();
         setupWebView();
+        if (BuildConfig.PLAY_BILLING_ENABLED) playBilling = new GkPlayBilling(this, () -> webView.reload());
         createPushNotificationChannel();
         requestNotificationPermission();
         subscribeToPushNotifications();
 
         String url = getLaunchUrl();
-        webView.loadUrl(url);
+        webView.loadUrl(isBlockedPurchaseUrl(Uri.parse(url)) ? SITE_ORIGIN : url);
     }
 
     private String getLaunchUrl() {
@@ -258,7 +260,7 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
 
         String ua = settings.getUserAgentString();
-        settings.setUserAgentString(ua + " GKMoviesAndroid/" + BuildConfig.VERSION_NAME);
+        settings.setUserAgentString(ua + " GKMoviesAndroid/" + BuildConfig.VERSION_NAME + " GKConsumptionOnly/1");
 
         webView.setBackgroundColor(Color.rgb(244, 255, 247));
         webView.addJavascriptInterface(new MovieDownloadBridge(), "GKMoviesAndroidBridge");
@@ -267,6 +269,9 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && request != null) {
+                    if ("gkplay".equalsIgnoreCase(request.getUrl().getScheme())) {
+                        return !request.isForMainFrame() || handlePlayBillingUrl(request.getUrl());
+                    }
                     return handleUrl(request.getUrl());
                 }
                 return false;
@@ -274,11 +279,21 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                if ("gkplay".equalsIgnoreCase(Uri.parse(url).getScheme())) return handlePlayBillingUrl(Uri.parse(url));
                 return handleUrl(Uri.parse(url));
             }
 
             @Override
+            public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (request != null && isBlockedPurchaseUrl(request.getUrl())) {
+                    return new android.webkit.WebResourceResponse("text/plain", "UTF-8", new java.io.ByteArrayInputStream(new byte[0]));
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (isBlockedPurchaseUrl(Uri.parse(url))) { view.stopLoading(); view.loadUrl(SITE_ORIGIN); return; }
                 updateCacheMode();
                 topProgressBar.setVisibility(View.VISIBLE);
                 if (!firstPageLoaded) {
@@ -292,6 +307,7 @@ public class MainActivity extends Activity {
                 swipeRefreshLayout.setRefreshing(false);
                 updatePersistentSession(url);
                 injectDownloadClickInterceptor(view);
+                injectConsumptionOnlyUi(view);
                 maybeHideSplash();
                 super.onPageFinished(view, url);
             }
@@ -599,8 +615,40 @@ public class MainActivity extends Activity {
         return movieExtension || (storageHost && (url.contains(".mp4") || url.contains(".mkv") || url.contains(".webm") || url.contains("download")));
     }
 
+    private boolean isBlockedPurchaseUrl(Uri uri) {
+        if (!BuildConfig.CONSUMPTION_ONLY || uri == null) return false;
+        String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.US);
+        String host = String.valueOf(uri.getHost()).toLowerCase(Locale.US);
+        String path = String.valueOf(uri.getPath()).toLowerCase(Locale.US);
+        String raw = uri.toString().toLowerCase(Locale.US);
+        if ("gkplay".equals(scheme) || "intent".equals(scheme)) return true;
+        String[] providers = {"flutterwave.com", "paystack.com", "paystack.co", "ravepay.co", "checkout.stripe.com"};
+        for (String provider : providers) if (host.equals(provider) || host.endsWith("." + provider)) return true;
+        if (host.equals("gkmovies.com.ng") || host.endsWith(".gkmovies.com.ng")) {
+            if (path.matches(".*/(subscribe|subscription|subscriptions|checkout|payment|payments|pricing|plans|bank-transfer|buy)(/.*)?")) return true;
+            if (raw.contains("mkmas_payment=") || raw.contains("paydsd_") || raw.contains("gkpb_verify") || raw.contains("gkpb_config")) return true;
+            if (raw.matches(".*[?&](action|mkmas_action)=[^&#]*(payment|purchase|checkout|subscribe|transfer)[^&#]*.*")) return true;
+        }
+        return false;
+    }
+
+    private void injectConsumptionOnlyUi(WebView view) {
+        if (!BuildConfig.CONSUMPTION_ONLY || view == null || view.getUrl() == null) return;
+        Uri page = Uri.parse(view.getUrl());
+        if (!"https".equals(page.getScheme()) || !"gkmovies.com.ng".equals(page.getHost())) return;
+        String js = "(function(){if(window.__gkConsumptionOnly)return;window.__gkConsumptionOnly=true;"
+                + "var css=document.createElement('style');css.textContent='.mkmc-access-options,.mkmas-watch-options-panel,.mkmas-account-primary,.mk-header-menu__link--subscribe,.gkpb-actions,.mk-wa-team-float,.mk-whatsapp-float{display:none!important}';document.head.appendChild(css);"
+                + "function purchaseLink(a){try{var u=new URL(a.href||a.action,location.href);return /^(gkplay|intent):/.test(u.protocol)||/(^|[.])(flutterwave[.]com|paystack[.]com|paystack[.]co|ravepay[.]co)$/.test(u.hostname)||(/gkmovies[.]com[.]ng$/.test(u.hostname)&&(/\\/(subscribe|subscriptions?|checkout|payments?|pricing|plans|bank-transfer|buy)(\\/|$)/i.test(u.pathname)||/[?&](mkmas_payment|paydsd_[^=]*)=/.test(u.search)));}catch(e){return false;}}"
+                + "function clean(){document.querySelectorAll('a[href],form[action]').forEach(function(a){if(purchaseLink(a)){a.style.setProperty('display','none','important');a.setAttribute('aria-hidden','true');}});document.querySelectorAll('.mkmc-locked-box,.mkmas-lock-content,.mkmc-lock-message').forEach(function(n){if(/pay|subscri|purchase|premium/i.test(n.textContent)){n.textContent='This movie is not available on your account.';}});}"
+                + "document.addEventListener('click',function(e){var a=e.target.closest('a[href]');if(a&&purchaseLink(a)){e.preventDefault();e.stopImmediatePropagation();}},true);"
+                + "document.addEventListener('submit',function(e){if(purchaseLink(e.target)){e.preventDefault();e.stopImmediatePropagation();}},true);"
+                + "clean();new MutationObserver(function(){clean();}).observe(document.body,{childList:true,subtree:true});})();";
+        view.evaluateJavascript(js, null);
+    }
+
     private boolean handleUrl(Uri uri) {
         if (uri == null) return false;
+        if (isBlockedPurchaseUrl(uri)) return true;
         String scheme = uri.getScheme();
         String host = uri.getHost();
         if (scheme == null) return false;
@@ -616,9 +664,7 @@ public class MainActivity extends Activity {
                 );
                 return true;
             }
-            // Keep the website, Flutterwave checkout, and payment return pages
-            // inside the app. Non-web schemes such as bank-app intents still
-            // pass to Android below.
+            // Normal content remains in the WebView; purchase routes are blocked above.
             return false;
         }
 
@@ -812,13 +858,32 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (webView != null) webView.loadUrl(getLaunchUrl());
+        if (webView != null) { String url = getLaunchUrl(); webView.loadUrl(isBlockedPurchaseUrl(Uri.parse(url)) ? SITE_ORIGIN : url); }
+    }
+
+    private boolean handlePlayBillingUrl(Uri uri) {
+        if (!BuildConfig.PLAY_BILLING_ENABLED || BuildConfig.CONSUMPTION_ONLY) return true;
+        String current = webView == null ? null : webView.getUrl();
+        if (current == null) return true;
+        Uri page = Uri.parse(current);
+        if (!"https".equalsIgnoreCase(page.getScheme()) || !"gkmovies.com.ng".equalsIgnoreCase(page.getHost())) return true;
+        if (playBilling != null) {
+            if ("purchase".equals(uri.getHost())) playBilling.request(true, false);
+            else if ("restore".equals(uri.getHost())) playBilling.request(false, false);
+        }
+        return true;
+    }
+
+    @Override protected void onDestroy() {
+        if (playBilling != null) playBilling.close();
+        super.onDestroy();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         updateCacheMode();
+        if (playBilling != null) playBilling.request(false, true);
     }
 
     @Override
@@ -851,3 +916,4 @@ public class MainActivity extends Activity {
         }
     }
 }
+

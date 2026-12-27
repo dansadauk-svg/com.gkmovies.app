@@ -15,10 +15,10 @@ android {
         applicationId 'com.gkmovies.app'
         minSdk 24
         targetSdk 36
-        versionCode 6
-        versionName '1.2.2'
+        versionCode 7
+        versionName '1.2.3'
         buildConfigField 'boolean', 'PLAY_BILLING_ENABLED', 'false'
-        buildConfigField 'boolean', 'CONSUMPTION_ONLY', 'true'
+        buildConfigField 'boolean', 'CONSUMPTION_ONLY', 'false'
     }
 
     compileOptions {

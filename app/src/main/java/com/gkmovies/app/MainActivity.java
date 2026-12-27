@@ -260,7 +260,7 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
 
         String ua = settings.getUserAgentString();
-        settings.setUserAgentString(ua + " GKMoviesAndroid/" + BuildConfig.VERSION_NAME + " GKConsumptionOnly/1");
+        settings.setUserAgentString(ua + " GKMoviesAndroid/" + BuildConfig.VERSION_NAME + (BuildConfig.CONSUMPTION_ONLY ? " GKConsumptionOnly/1" : ""));
 
         webView.setBackgroundColor(Color.rgb(244, 255, 247));
         webView.addJavascriptInterface(new MovieDownloadBridge(), "GKMoviesAndroidBridge");
